@@ -1,4 +1,4 @@
-import os,subprocess as sp,urllib.request
+import os,re,time,asyncio,urllib.request
 import imageio_ffmpeg
 from telethon import TelegramClient,events,Button
 FF=imageio_ffmpeg.get_ffmpeg_exe()
@@ -14,57 +14,91 @@ if not os.path.exists(FONT):
 ST="FontName=Noto Naskh Arabic,FontSize=19,PrimaryColour=&H00E8E8E8,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginV=28"
 c=TelegramClient("b",int(os.environ["API_ID"]),os.environ["API_HASH"])
 WAIT={}
-def ff(a):
-    r=sp.run([FF]+a,capture_output=True,text=True)
-    return r.returncode,r.stderr[-700:]
-def vf(h,s):
-    v="scale=-2:'min(%d,ih)'"%h
-    if s:
-        v+=",subtitles=%s:fontsdir=%s:force_style='%s'"%(s,W,ST)
-    return v
-async def build(m,s,st):
+def hms(s):
+    s=int(max(0,s));return "%d:%02d:%02d"%(s//3600,s%3600//60,s%60)
+async def dur(p):
+    pr=await asyncio.create_subprocess_exec(FF,"-i",p,stderr=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE)
+    _,e=await pr.communicate()
+    m=re.search(r"Duration: (\d+):(\d+):([\d.]+)",e.decode("utf8","ignore"))
+    return int(m.group(1))*3600+int(m.group(2))*60+float(m.group(3)) if m else 0
+async def enc(src,dst,h,sub,st,title):
+    D=await dur(src)
+    v=[]
+    if h: v.append("scale=-2:'min(%d,ih)'"%h)
+    if sub: v.append("subtitles=%s:fontsdir=%s:force_style='%s'"%(sub,W,ST))
+    a=[FF,"-y","-i",src]
+    if v: a+=["-vf",",".join(v)]
+    a+=["-c:v","libx264","-preset","veryfast","-crf","27","-c:a","aac","-b:a","96k","-movflags","+faststart","-progress","pipe:1","-nostats",dst]
+    pr=await asyncio.create_subprocess_exec(*a,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+    t0=time.time();last=0
+    while True:
+        l=await pr.stdout.readline()
+        if not l: break
+        l=l.decode().strip()
+        if l.startswith("out_time_ms=") and D:
+            try: cur=int(l.split("=")[1])/1e6
+            except: continue
+            if time.time()-last>8:
+                last=time.time()
+                p=min(99,cur/D*100);el=time.time()-t0
+                eta=el/max(p,1)*(100-p)
+                try: await st.edit("%s\n📊 %d%%\n⏱ مر %s | فاضل تقريباً %s"%(title,p,hms(el),hms(eta)))
+                except Exception: pass
+    await pr.wait()
+    return pr.returncode
+async def run(m,sub,qs,st):
     src=os.path.join(W,"src.mp4")
+    await st.edit("⬇️ بنزّل الفيديو من القناة...")
     await m.download_media(file=src)
     before=max(1,os.path.getsize(src)//1048576)
-    for h in (720,480,360):
-        dst=os.path.join(W,"o%d.mp4"%h)
-        await st.edit("⚙️ OmarPOPe\n⏳ جاري %dp ..."%h)
-        rc,err=ff(["-y","-i",src,"-vf",vf(h,s),"-c:v","libx264","-preset","veryfast","-crf","27","-c:a","aac","-b:a","96k","-movflags","+faststart",dst])
+    for h in qs:
+        dst=os.path.join(W,"o.mp4")
+        title="🔥 بدمج الترجمة" if sub else "⚙️ بضغط %dp"%h
+        rc=await enc(src,dst,h,sub,st,title)
         if rc:
-            await st.edit("❌ فشل %dp:\n%s"%(h,err))
+            await st.edit("❌ فشل. ابعت سكرين للوجز.")
             return
         after=max(1,os.path.getsize(dst)//1048576)
-        await c.send_file(m.chat_id,dst,caption="OmarPOPe | %dp | %dMB (قبل %dMB)"%(h,after,before),supports_streaming=True)
+        tag=("%dp"%h) if h else "الأصلي"
+        await st.edit("⬆️ برفع %s ..."%tag)
+        await c.send_file(m.chat_id,dst,caption="OmarPOPe | %s | %dMB (قبل %dMB)"%(tag,after,before),supports_streaming=True)
         os.remove(dst)
     os.remove(src)
-    await st.edit("✅ خلصت، الفيديوهات في القناة.")
+    await st.edit("✅ خلصت")
+    await asyncio.sleep(15)
+    try: await st.delete()
+    except Exception: pass
 @c.on(events.CallbackQuery)
 async def cb(e):
-    if OWNER and e.sender_id!=OWNER:
-        return await e.answer("مش متاح",alert=True)
+    if e.sender_id!=OWNER:
+        return await e.answer("🔒 مغلق، للأدمن بس",alert=True)
     a,ch,mi=e.data.decode().split("|")
     m=(await c.get_messages(int(ch),ids=[int(mi)]))[0]
+    st=await e.get_message()
+    await e.answer()
     if a=="srt":
-        WAIT[e.sender_id]=m
-        return await e.edit("📝 ابعت ملف الترجمة .srt هنا في الشات كملف (Document).")
-    await e.edit("⚙️ بدأت المعالجة...")
-    await build(m,None,e.message)
+        WAIT[e.sender_id]=(m,st)
+        await st.edit("📝 ابعت ملف الترجمة .srt للبوت في الشات الخاص (Document).")
+        return
+    await st.edit("⚙️ بدأت المعالجة...")
+    await run(m,None,[720,480,360],st)
 @c.on(events.NewMessage(func=lambda e: e.is_private and e.document))
 async def doc(e):
     if (OWNER and e.sender_id!=OWNER) or e.sender_id not in WAIT:
         return
-    m=WAIT.pop(e.sender_id)
+    m,st=WAIT.pop(e.sender_id)
     p=os.path.join(W,"sub.srt")
     await e.download_media(file=p)
-    st=await e.reply("⚙️ الترجمة وصلت، بادي أحرقها وأضغط...")
-    await build(m,"w/sub.srt",st)
+    await e.reply("👍 وصلت، التقدم في القناة")
+    await st.edit("📥 الترجمة وصلت...")
+    await run(m,p,[0],st)
 @c.on(events.NewMessage(func=lambda e: e.is_channel and not e.out and e.video))
 async def chan(e):
     if not OWNER:
         return
     k="%d|%d"%(e.chat_id,e.id)
-    b=[[Button.inline("⚡ التلات جودات","enc|"+k),Button.inline("📝 ترجمة SRT","srt|"+k)]]
-    await c.send_message(OWNER,"🎬 فيديو جديد في القناة\nتحب أعمل فيه إيه؟",buttons=b)
+    b=[[Button.inline("⚡ ضغط 3 جودات","enc|"+k),Button.inline("📝 حرق ترجمة فقط","srt|"+k)]]
+    await c.send_message(e.chat_id,"🎬 اختار (للأدمن فقط)",buttons=b,reply_to=e.id)
 @c.on(events.NewMessage(pattern="/start"))
 async def st(e):
     await e.reply("ID بتاعك: %d\nحطه في المتغير OWNER_ID"%e.sender_id)
