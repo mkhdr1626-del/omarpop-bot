@@ -9,7 +9,6 @@ F=W+"/f.ttf"
 if not os.path.exists(F):
     try: urllib.request.urlretrieve("https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Regular.ttf",F)
     except Exception: pass
-ST="FontName=Noto Naskh Arabic,FontSize=19,PrimaryColour=&H00E8E8E8"
 c=TelegramClient("b",int(E["API_ID"]),E["API_HASH"])
 WAIT={}
 def hms(s):
@@ -17,9 +16,9 @@ def hms(s):
 async def enc(src,dst,h,sub,st,t,D):
     v=[]
     if h: v.append("scale=-2:'min(%d,ih)'"%h)
-    if sub: v.append("subtitles=%s:fontsdir=%s:force_style='%s'"%(sub,W,ST))
+    if sub: v.append("subtitles=%s:fontsdir=%s"%(sub,W))
     v.append("drawtext=fontfile=%s:text='OmarPOPe':fontcolor=white@0.35:fontsize=h/16:x=w-tw-24:y=20"%F)
-    a=[FF,"-y","-i",src,"-vf",",".join(v),"-c:v","libx264","-preset","veryfast","-crf","27","-progress","pipe:1",dst]
+    a=[FF,"-y","-i",src,"-vf",",".join(v),"-c:v","libx264","-preset","veryfast","-crf","27","-c:a","aac","-progress","pipe:1",dst]
     pr=await asyncio.create_subprocess_exec(*a,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
     t0=time.time();last=0
     while True:
@@ -37,29 +36,32 @@ async def run(m,sub,qs,st):
     src=W+"/src.mp4"
     D=(m.file.duration if m.file else 0) or 0
     size=(m.file.size if m.file else 0) or 0
-    for k in range(3):
-        got=[0];t0=time.time();last=[0]
-        async def prog(cur,tot):
-            got[0]=cur;tot=tot or size or 1
-            if time.time()-last[0]>6:
-                last[0]=time.time()
-                await st.edit("⬇️ %d%% (%d/%d) %s"%(cur*100//tot,cur>>20,tot>>20,hms(time.time()-t0)))
-        try: await asyncio.wait_for(m.download_media(file=src,progress_callback=prog),timeout=600)
-        except Exception as ex: print(k,ex)
-        if not size or os.path.getsize(src)>=size-1048576: break
-        await st.edit("🔁 تاني")
-    else:
-        await st.edit("❌ ناقص");return
+    got=[0];chg=[time.time()];edt=[0];t0=time.time()
+    async def prog(cur,tot):
+        got[0]=cur;chg[0]=time.time();tot=tot or size or 1
+        if time.time()-edt[0]>6:
+            edt[0]=time.time()
+            try: await st.edit("⬇️ %d%% (%d/%d) %s"%(cur*100//tot,cur>>20,tot>>20,hms(time.time()-t0)))
+            except Exception: pass
+    t=asyncio.ensure_future(m.download_media(file=src,progress_callback=prog))
+    while not t.done():
+        await asyncio.sleep(3)
+        if got[0]>1048576 and time.time()-chg[0]>40:
+            t.cancel();break
+    if not t.cancelled():
+        try: await t
+        except Exception as ex: print(ex)
+    if not os.path.exists(src) or os.path.getsize(src)<1048576:
+        await st.edit("❌ فشل");return
     for h in qs:
         dst=W+"/o.mp4"
-        t="🔥 دمج الترجمة" if sub else "⚙️ بضغط %dp"%h
-        if await enc(src,dst,h,sub,st,t,D):
+        t2="🔥 دمج" if sub else "⚙️ %dp"%h
+        if await enc(src,dst,h,sub,st,t2,D):
             await st.edit("❌ فشل");return
-        tag=("%dp"%h) if h else "الأصلي"
-        await st.edit("⬆️ %s"%tag)
-        await c.send_file(m.chat_id,dst,caption="OmarPOPe | %s | %dMB"%(tag,max(1,os.path.getsize(dst)//1048576)),supports_streaming=True)
+        await st.edit("⬆️ %d"%h)
+        await c.send_file(m.chat_id,dst,caption="OmarPOPe %s %dMB"%("%dp"%h if h else "",max(1,os.path.getsize(dst)//1048576)),supports_streaming=True)
         os.remove(dst)
-    os.remove(src);await st.edit("✅ خلصت");await asyncio.sleep(8)
+    os.remove(src);await st.edit("✅ خلصت");await asyncio.sleep(5)
     try: await st.delete()
     except Exception: pass
 @c.on(events.CallbackQuery)
@@ -70,7 +72,7 @@ async def cb(e):
     st=await e.get_message();await e.answer()
     if a=="srt":
         WAIT[e.sender_id]=(m,st)
-        await st.edit("📝 ابعت .srt في الخاص");return
+        await st.edit("📝 ابعت .srt");return
     await st.edit("⚙️")
     await run(m,None,[720,480,360],st)
 @c.on(events.NewMessage(func=lambda e: e.is_private and e.document))
@@ -78,7 +80,6 @@ async def doc(e):
     if (OWNER and e.sender_id!=OWNER) or e.sender_id not in WAIT: return
     m,st=WAIT.pop(e.sender_id);p=W+"/sub.srt"
     await e.download_media(file=p)
-    await e.reply("👍")
     await run(m,p,[0],st)
 @c.on(events.NewMessage(func=lambda e: e.is_channel and not e.out and e.video))
 async def chan(e):
