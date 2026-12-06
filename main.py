@@ -47,34 +47,27 @@ async def enc(src,dst,h,sub,st,title):
     await pr.wait()
     return pr.returncode
 async def fastdl(m,dst,st):
-    size=m.file.size;CH=1048576;P=8
-    n=(size+CH-1)//CH;per=(n+P-1)//P
-    done=[0];lt=[time.time()];t0=time.time()
-    fd=os.open(dst,os.O_RDWR|os.O_CREAT|os.O_TRUNC)
-    os.ftruncate(fd,size)
-    async def part(i):
-        s0=i*per;cnt=min(per,n-s0)
-        if cnt<=0: return
-        off=s0*CH
-        async for ch in c.iter_download(m.media,offset=off,request_size=CH,limit=cnt):
-            b=bytes(ch);os.pwrite(fd,b,off);off+=len(b);done[0]+=len(b)
-            if time.time()-lt[0]>8:
-                lt[0]=time.time()
-                try: await st.edit("⬇️ تنزيل %d%% (%d من %d ميجا)\n⏱ %s"%(done[0]*100//size,done[0]>>20,size>>20,hms(time.time()-t0)))
-                except Exception: pass
-    try:
-        await asyncio.gather(*[part(i) for i in range(P)])
-        os.close(fd)
-    except Exception as ex:
-        print("fastdl fail",ex)
-        try: os.close(fd)
+    size=(m.file.size if m.file else 0) or 0
+    t0=time.time();lt=[time.time()]
+    async def prog(cur,tot):
+        if time.time()-lt[0]<6: return
+        lt[0]=time.time()
+        tot=tot or size or 1
+        try: await st.edit("⬇️ تنزيل %d%% (%d من %d ميجا)\n⏱ %s"%(cur*100//tot,cur>>20,tot>>20,hms(time.time()-t0)))
         except Exception: pass
-        await m.download_media(file=dst)
-        #
-async def run(m,sub,qs,st):
+    p=await m.download_media(file=dst,progress_callback=prog)
+    if not p or not os.path.exists(dst):
+        raise RuntimeError("download failed")
+        async def run(m,sub,qs,st):
     src=os.path.join(W,"src.mp4")
-    await st.edit("⬇️ بنزّل الفيديو من القناة...")
-    await fastdl(m,src,st)
+    sz=(((m.file.size if m.file else 0) or 0)>>20)
+    await st.edit("⬇️ بنزّل الفيديو من القناة... (%d ميجا)"%sz)
+    try:
+        await fastdl(m,src,st)
+    except Exception as ex:
+        print("dl fail",ex)
+        await st.edit("❌ التنزيل فشل: %s"%str(ex)[:120])
+        return
     before=max(1,os.path.getsize(src)//1048576)
     for h in qs:
         dst=os.path.join(W,"o.mp4")
