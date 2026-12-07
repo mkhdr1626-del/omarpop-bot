@@ -1,4 +1,4 @@
-import json,time,urllib.request
+import json,time,urllib.request,urllib.error
 
 TOKEN='8639905690:AAFYufUwPpLXs2EwK9lsdkuwCXEs-l2DREA'
 CHANNEL=''
@@ -33,18 +33,17 @@ EMOJI={
 def call(m,**p):
     d=json.dumps(p).encode('utf8')
     q=urllib.request.Request(API+m,d,{'Content-Type':'application/json'})
-    return json.loads(urllib.request.urlopen(q,timeout=70).read().decode('utf8'))
+    try:
+        return json.loads(urllib.request.urlopen(q,timeout=70).read().decode('utf8'))
+    except urllib.error.HTTPError as e:
+        b=e.read().decode('utf8','ignore')
+        try:desc=json.loads(b).get('description',b)
+        except Exception:desc=b
+        raise RuntimeError(str(e.code)+' '+desc)
 
 def say(chat,txt):
     try:call('sendMessage',chat_id=chat,text=txt)
     except Exception:pass
-
-def post(body,eid):
-    r=call('sendMessage',chat_id=CHANNEL,text=body)
-    mid=r['result']['message_id']
-    call('setMessageReaction',chat_id=CHANNEL,message_id=mid,
-         reaction=[{'type':'custom_emoji','custom_emoji_id':eid}])
-    return mid
 
 def clean(t):
     t=t.strip()
@@ -74,14 +73,14 @@ while True:
         m=up.get('message') or up.get('channel_post') or {}
         if not m:continue
         if learn(m):
-            if CHANNEL and m.get('chat',{}).get('type')!='channel':
-                say(m['chat']['id'],'عرفت القناة. ابعت الكلام اللي عايز تنشره.')
+            if m.get('chat',{}).get('type')!='channel':
+                say(m['chat']['id'],'عرفت القناة '+CHANNEL)
             continue
         txt=(m.get('text') or m.get('caption') or '').strip()
         if not txt:continue
         cid=m['chat']['id']
         if not CHANNEL:
-            say(cid,'اعمل فوروارد لأي رسالة من القناة هنا الأول، عشان أعرف القناة.')
+            say(cid,'ابعت فوروارد لأي رسالة من القناة الأول.')
             continue
         eid=None
         for ent in (m.get('entities') or []):
@@ -94,7 +93,13 @@ while True:
         if not body:
             say(cid,'مفيش كلام أنشره.');continue
         try:
-            post(body,eid)
-            say(cid,'نشرت في القناة.')
+            r=call('sendMessage',chat_id=CHANNEL,text=body)
+            mid=r['result']['message_id']
         except Exception as e:
-            say(cid,'مش عارف أنشر: '+str(e)[:180])
+            say(cid,'النشر فشل: '+str(e)[:200]);continue
+        try:
+            call('setMessageReaction',chat_id=CHANNEL,message_id=mid,
+                 reaction=[{'type':'custom_emoji','custom_emoji_id':eid}])
+            say(cid,'نشرت في القناة مع التفاعل.')
+        except Exception as e:
+            say(cid,'نشرت، بس التفاعل مرفوض: '+str(e)[:200])
