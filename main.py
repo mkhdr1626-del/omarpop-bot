@@ -7,7 +7,7 @@ from imageio_ffmpeg import get_ffmpeg_exe as G
 F=G();E=os.environ;O=int(E['OWNER_ID']);R=524288
 B=T('b',int(E['API_ID']),E['API_HASH'])
 L=Lock();P=['',''];D={}
-Q={240:(110,48),360:(220,64),480:(400,64),720:(800,96)}
+Q={240:(110,48),360:(500,64),480:(700,64),720:(900,96)}
 FT=(glob.glob('/usr/share/fonts/**/*.ttf',recursive=1)or[''])[0]
 def info(p):
  r=X.run([F,'-i',p],capture_output=1).stderr
