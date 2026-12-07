@@ -55,9 +55,10 @@ async def job(c,m,qs,chat):
  try:
   i=t+'/i';n=(m.file.name or'v').split('.')[0];P[1]='dl'
   if not await dl(c,m.media,i,m.file.size):raise IOError('dl')
+  du=info(i)[0]or 1
   for q in qs:
    o=t+'/%d.mp4'%q;h=t+'/%d.jpg'%q;P[1]=f'{q}p enc'
-   await enc(i,o,q,(m.video.duration or 1))
+   await enc(i,o,q,du)
    d,w,e=info(o)
    X.run([F,'-ss',str(d/2),'-i',o,'-vframes','1','-vf','scale=320:-2',h],capture_output=1)
    P[1]=f'{q}p up'
