@@ -39,6 +39,7 @@ MAX_POSTS_PER_RUN = 3           # أقصى عدد بوستات في الدورة
 COLD_START_MAX_AGE_HOURS = 48   # أول تشغيل: مينشرش خبر أقدم من كده
 STATE_FILE = 'posted_state.json'  # ملف بيحفظ الأخبار اللي اتنشرت
 SUMMARY_LIMIT = 900             # أقصى طول للملخص العربي (حروف)
+MAX_TRANSLATE_RETRIES = 3       # كام مرة نحاول نترجم الخبر قبل ما نسيبه
 
 # =====================================================================
 # 3) المصادر
@@ -352,11 +353,15 @@ def polish_ar(text):
 def translate_ar(text, prefer='google'):
     """ترجمة إنجليزي -> عربي.
 
+    بترجع (النص، نجحت؟). لو الاتنين فشلوا بترجع النص الإنجليزي زي ما هو
+    ونجحت؟ = False، وساعتها البوست بيتأجل للدورة الجاية بدل ما ينشر إنجليزي.
+
     prefer='google' الأول لأنه أدق في العربي، ولو فشل بنجرب MyMemory.
     """
     if not text.strip():
-        return ''
+        return '', True
     out = []
+    ok = True
     for part in chunk(text):
         pairs = [('google', _tr_google), ('mymemory', _tr_mymemory)]
         if prefer == 'mymemory' and len(part.encode('utf-8')) < 450:
@@ -371,9 +376,11 @@ def translate_ar(text, prefer='google'):
             except Exception as e:
                 log('ترجمة %s فشلت: %s: %s' % (name, type(e).__name__, e))
             time.sleep(1)
+        if translated is None:
+            ok = False
         out.append(translated if translated else part)
         time.sleep(1)
-    return polish_ar(' '.join(out))
+    return polish_ar(' '.join(out)), ok
 
 
 # =====================================================================
@@ -519,12 +526,14 @@ def load_state():
     return None
 
 
-def save_state(seen):
+def save_state(seen, fails=None):
     seen = list(dict.fromkeys(seen))[-800:]
+    fails = {k: v for k, v in (fails or {}).items() if k not in seen}
     tmp = STATE_PATH + '.tmp'
     try:
         with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump({'seen': seen, 'updated': time.strftime('%Y-%m-%d %H:%M:%S')},
+            json.dump({'seen': seen, 'fails': fails,
+                       'updated': time.strftime('%Y-%m-%d %H:%M:%S')},
                       f, ensure_ascii=False)
         os.replace(tmp, STATE_PATH)
     except Exception as e:
@@ -543,6 +552,7 @@ def run_once():
     state = load_state()
     first_run = state is None
     seen = set(state['seen']) if state else set()
+    fails = dict(state.get('fails') or {}) if state else {}
 
     drama = [i for i in items if is_korean_drama(i)]
     new = [i for i in drama if i['id'] not in seen]
@@ -554,8 +564,11 @@ def run_once():
         fresh = [i for i in new if _is_recent(i, COLD_START_MAX_AGE_HOURS)]
         log('أول تشغيل: %d خبر دراما، منهم %d لسه جديد' % (len(drama), len(fresh)))
         new = fresh[:MAX_POSTS_PER_RUN]
-        seen |= {i['id'] for i in drama}
-        save_state(list(seen))
+        # كل القديم يتحفظ كأنه متشال، ما عدا اللي هنحاول ننشره دلوقتي،
+        # عشان لو الترجمة فشلت يتأجل ويتجرب تاني في الدورة الجاية
+        keep = {i['id'] for i in new}
+        seen |= {i['id'] for i in drama if i['id'] not in keep}
+        save_state(list(seen), fails)
         if not new:
             log('مفيش أخبار جديدة النهارده')
             return
@@ -565,12 +578,35 @@ def run_once():
         return
 
     posted = 0
+    skipped = 0
     for item in new[:MAX_POSTS_PER_RUN]:
         log('خبر جديد: %s' % item['title'])
         try:
             english = english_summary(item)
-            ar_title = translate_ar(item['title'], prefer='google')
-            ar_summary = translate_ar(english, prefer='google')
+            ar_title, ok_title = translate_ar(item['title'], prefer='google')
+            ar_summary, ok_summary = translate_ar(english, prefer='google')
+        except Exception as e:
+            log('فشل تجهيز البوست: %s: %s' % (type(e).__name__, e))
+            continue
+
+        if not (ok_title and ok_summary):
+            # الترجمة فشلت: مننشرش إنجليزي في قناة عربية، بنأجل الخبر للدورة الجاية
+            tries = fails.get(item['id'], 0) + 1
+            fails[item['id']] = tries
+            if tries == 1:
+                log('الترجمة فشلت للخبر ده (محاولة %d من %d)، هأجله للدورة الجاية: %s'
+                    % (tries, MAX_TRANSLATE_RETRIES, item['title'][:70]))
+            if tries >= MAX_TRANSLATE_RETRIES:
+                seen.add(item['id'])
+                fails.pop(item['id'], None)
+                log('استسلمت من الخبر ده بعد %d محاولات ترجمة ومش هنشره: %s'
+                    % (tries, item['title'][:70]))
+            save_state(list(seen), fails)
+            skipped += 1
+            continue
+
+        fails.pop(item['id'], None)
+        try:
             post = build_post(item, ar_title, ar_summary, post_label(item, english[:400]))
         except Exception as e:
             log('فشل تجهيز البوست: %s: %s' % (type(e).__name__, e))
@@ -592,13 +628,13 @@ def run_once():
             time.sleep(4)
 
         seen.add(item['id'])
-        save_state(list(seen))
+        save_state(list(seen), fails)
 
     # الباقي اللي عدّى الحد بنحفظه كأنه متشال عشان ميتنشرش بعدين بالغلط
     for item in new[MAX_POSTS_PER_RUN:]:
         seen.add(item['id'])
-    save_state(list(seen))
-    log('خلصت الدورة: %d بوست' % posted)
+    save_state(list(seen), fails)
+    log('خلصت الدورة: %d بوست، %d اتأجل للترجمة' % (posted, skipped))
 
 
 def _is_recent(item, hours):
