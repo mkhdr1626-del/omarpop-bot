@@ -767,12 +767,14 @@ def _find_existing_schedule(text):
     header = _schedule_plain_header(text)
     if not header:
         return None
-    key = header[:18]
+    # من غير الإيموجي: تليجرام بيرسمه صورة في صفحة القناة، والنص بيتقطع
+    key = re.sub(r'[^\w\s\u0600-\u06FF]+', ' ', header)
+    key = re.sub(r'\s+', ' ', key).strip()[:22]
     try:
         body = tg_api('getChat', {'chat_id': CHANNEL})
         pm = (body.get('result') or {}).get('pinned_message') or {}
         body_text = pm.get('text') or pm.get('caption') or ''
-        if pm.get('message_id') and body_text.startswith(key):
+        if pm.get('message_id') and key and key in body_text:
             log('الجدول: لقيت البوست المثبت القديم (%s)، هعدله بدل ما أبعت جديد'
                 % pm['message_id'])
             return pm['message_id']
