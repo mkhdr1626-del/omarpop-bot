@@ -843,6 +843,12 @@ def sync_schedule_post():
             return
         except Exception as e:
             msg = str(e).lower()
+            if 'not modified' in msg:
+                # تليجرام بيرفض التعديل لو النص هو هو، وده معناه إن كل حاجة تمام
+                pin['text'] = text
+                _save_pin(pin)
+                log('الجدول: البوست زي ما هو (رسالة %s)' % mid)
+                return
             if 'not found' in msg or 'message_id_invalid' in msg:
                 log('الجدول: الرسالة القديمة مش موجودة، هبعت واحدة جديدة')
                 pin = {}
@@ -860,7 +866,18 @@ def sync_schedule_post():
             _save_pin(pin)
             return
         except Exception as e:
-            log('الجدول: لقيت بوست قديم بس مش قادر أعدله (%s)، هبعت واحد جديد' % e)
+            msg = str(e).lower()
+            if 'not modified' in msg:
+                # البوست موجود بنفس النص بالظبط: ده نجاح مش فشل
+                pin = {'message_id': existing, 'text': text, 'pinned': True}
+                _save_pin(pin)
+                log('الجدول: لقيت البوست الموجود زي ما هو (رسالة %s)' % existing)
+                return
+            if 'not found' in msg or 'message_id_invalid' in msg:
+                log('الجدول: البوست القديم مش موجود، هبعت واحد جديد')
+            else:
+                log('الجدول: لقيت بوست قديم بس مش قادر أعدله (%s)، هأجله' % e)
+                return
 
     if not checked:
         # صفحة القناة مش متاحة: مش هنبعت نسخة جديدة بالشك، نجرب في الدورة الجاية
