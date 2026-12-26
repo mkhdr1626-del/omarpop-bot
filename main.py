@@ -766,7 +766,7 @@ def _find_existing_schedule(text):
     """
     header = _schedule_plain_header(text)
     if not header:
-        return None
+        return None, False
     # من غير الإيموجي: تليجرام بيرسمه صورة في صفحة القناة، والنص بيتقطع
     key = re.sub(r'[^\w\s\u0600-\u06FF]+', ' ', header)
     key = re.sub(r'\s+', ' ', key).strip()[:22]
@@ -784,14 +784,14 @@ def _find_existing_schedule(text):
         if pm.get('message_id') and key and key in body_text:
             log('الجدول: لقيت البوست المثبت القديم (%s)، هعدله بدل ما أبعت جديد'
                 % pm['message_id'])
-            return pm['message_id']
+            return pm['message_id'], True
     except Exception as e:
         log('الجدول: مش قادر أقرا الرسالة المثبتة: %s' % e)
     try:
         page = http_get('https://t.me/s/%s' % CHANNEL_USER, timeout=25)
     except Exception as e:
         log('الجدول: مش قادر أقرا صفحة القناة: %s' % e)
-        return None
+        return None, False
     marks = list(re.finditer(r'<div class="tgme_widget_message([^"]*)"[^>]*data-post="[^"/]+/(\d+)"', page))
     found = None
     for idx in range(len(marks) - 1, -1, -1):     # الأحدث الأول
@@ -806,7 +806,7 @@ def _find_existing_schedule(text):
             break
     if found:
         log('الجدول: لقيت البوست في القناة (%s)، هعدله بدل ما أبعت جديد' % found)
-    return found
+    return found, True
 
 
 def sync_schedule_post():
@@ -850,7 +850,7 @@ def sync_schedule_post():
                 log('الجدول: مش قادر أعدل الرسالة المثبتة: %s' % e)
                 return
 
-    existing = _find_existing_schedule(text)
+    existing, checked = _find_existing_schedule(text)
     if existing:
         try:
             tg_api('editMessageText', {
@@ -861,6 +861,11 @@ def sync_schedule_post():
             return
         except Exception as e:
             log('الجدول: لقيت بوست قديم بس مش قادر أعدله (%s)، هبعت واحد جديد' % e)
+
+    if not checked:
+        # صفحة القناة مش متاحة: مش هنبعت نسخة جديدة بالشك، نجرب في الدورة الجاية
+        log('الجدول: مش قادر أتأكد من البوست الموجود، هأجله للدورة الجاية')
+        return
 
     body = tg_api('sendMessage', {
         'chat_id': CHANNEL, 'text': text, 'parse_mode': 'HTML',
