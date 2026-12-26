@@ -35,7 +35,7 @@ HARDCODED_TOKEN = '8639905690:AAFYufUwPpLXs2EwK9lsdkuwCXEs-l2DREA'
 CHANNEL = '-1005781198306'      # آي دي القناة اللي البوت ينشر فيها
 CHANNEL_USER = 'gwsggsv'        # يوزر القناة، عشان نقرا صفحتها العامة ونتأكد إن الخبر مش منشور
 MENTION = '@OmarPOPe'           # المنشن اللي بيتحط في آخر كل بوست
-CHECK_MINUTES = 10              # كل قد إيه يفحص المصدر (بالدقايق)
+CHECK_MINUTES = 30              # كل قد إيه يفحص المصدر (بالدقايق) = 1800 ثانية
 MAX_POSTS_PER_RUN = 3           # أقصى عدد بوستات في الدورة الواحدة
 COLD_START_MAX_AGE_HOURS = 48   # أول تشغيل: مينشرش خبر أقدم من كده
 STATE_FILE = 'posted_state.json'  # ملف بيحفظ الأخبار اللي اتنشرت
