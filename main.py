@@ -1,16 +1,22 @@
-# ===== جزء 1 من 5 =====
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 بوت تليجرام: ينشر أخبار الدراما الكورية مترجمة للعربي في قناة عمر.
 
+نسخة 2:
+- كل الكلام اللي بيظهر في القناة عربي، العنوان والملخص الاتنين مترجمين.
+- شكل البوست زي قناة «اخبار كيدراما»: سطر نوع الخبر، بعده العنوان،
+  بعده الملخص في اقتباس، وبعده إيموجي، وفي الآخر المنشن والمصدر.
+- الترتيب بقى بالتاريخ الحقيقي (مش بالاسم)، وأول تشغيل بينشر آخر
+  كام خبر بدل ما يرميهم كلهم.
+
 بيشتغل على بلتيز أو أي سيرفر فيه بايثون 3، من غير أي مكتبات خارجية.
 
 طريقة التشغيل:
-    python3 kdrama_bot.py
+    python3 main.py
 
 ولو عايز تشوف شكل البوست قبل ما ينشر فعلاً:
-    DRY_RUN=1 python3 kdrama_bot.py
+    DRY_RUN=1 python3 main.py
 """
 
 # =====================================================================
@@ -27,22 +33,22 @@ TOKEN = '8639905690:AAFYufUwPpLXs2EwK9lsdkuwCXEs-l2DREA'
 CHANNEL = '-1005781198306'      # آي دي القناة اللي البوت ينشر فيها
 MENTION = '@OmarPOPe'           # المنشن اللي بيتحط في آخر كل بوست
 CHECK_MINUTES = 10              # كل قد إيه يفحص المصدر (بالدقايق)
-MAX_POSTS_PER_RUN = 3           # أقصى عدد بوستات في الدورة الواحدة (عشان ميعملش سبام لو النت قطع)
-FIRST_RUN_POST_NEWEST = True    # أول تشغيل: يحفظ القديم كله كأنه متشال، وينشر أحدث خبر بس للتجربة
-STATE_FILE = 'posted_state.json'  # ملف بيحفظ الأخبار اللي اتنشرت عشان ميعيدهاش
+MAX_POSTS_PER_RUN = 3           # أقصى عدد بوستات في الدورة الواحدة
+COLD_START_MAX_AGE_HOURS = 48   # أول تشغيل: مينشرش خبر أقدم من كده
+STATE_FILE = 'posted_state.json'  # ملف بيحفظ الأخبار اللي اتنشرت
+SUMMARY_LIMIT = 900             # أقصى طول للملخص العربي (حروف)
 
 # =====================================================================
 # 3) المصادر
 # =====================================================================
-# المصدر الأساسي: RSS موقع Soompi (أكبر موقع إنجليزي لأخبار الدراما والترفيه الكوري).
-# ده رابط RSS عادي، بيتفتح بـ urllib من غير براوزر ولا JavaScript.
+# المصدر الأساسي: RSS موقع Soompi (أكبر موقع إنجليزي لأخبار الدراما الكورية).
 SOOMPI_FEED = 'https://www.soompi.com/feed'
 
-# لو Soompi وقع، بيجرب Google News RSS (كوري دراما بس). مش مصدر أساسي لأنه بيدي لينكات
-# بتعدي على جوجل الأول، بس بيشتغل وقت الطوارئ.
-GOOGLE_NEWS_FEED = 'https://news.google.com/rss/search?q=korean+drama+OR+kdrama&hl=en-US&gl=US&ceid=US:en'
+# لو Soompi وقع، بيجرب Google News RSS (كوري دراما بس).
+GOOGLE_NEWS_FEED = ('https://news.google.com/rss/search?q=korean+drama+OR+kdrama'
+                    '&hl=en-US&gl=US&ceid=US:en')
 
-UA = 'Mozilla/5.0 (X11; Linux x86_64) kdrama-bot/1.0'
+UA = 'Mozilla/5.0 (X11; Linux x86_64) kdrama-bot/2.0'
 
 # =====================================================================
 # 4) استيراد المكتبات (كلها من مكتبة بايثون القياسية)
@@ -57,11 +63,26 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 
 DRY_RUN = os.environ.get('DRY_RUN', '') not in ('', '0', 'false', 'False')
-STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), STATE_FILE)
-if not os.access(os.path.dirname(STATE_PATH) or '.', os.W_OK):
-    STATE_PATH = os.path.join('/tmp', STATE_FILE)
+
+
+def _state_dir():
+    """أول مكان نقدر نكتب فيه. لو بلتيز بيدّي مساحة دائمة هنستخدمها."""
+    for d in (os.environ.get('STATE_DIR') or '', '/data', '/app/data',
+              os.path.dirname(os.path.abspath(__file__)), '/tmp'):
+        if not d:
+            continue
+        try:
+            if os.path.isdir(d) and os.access(d, os.W_OK):
+                return d
+        except Exception:
+            pass
+    return '/tmp'
+
+
+STATE_PATH = os.path.join(_state_dir(), STATE_FILE)
 
 
 def log(msg):
@@ -71,20 +92,22 @@ def log(msg):
 # =====================================================================
 # 5) أدوات الشبكة
 # =====================================================================
-def http_get(url, timeout=25):
+def http_get(url, timeout=25, headers=None):
     """طلب GET بسيط بـ urllib. بيرجع نص، أو بيرمي Exception."""
-    req = urllib.request.Request(url, headers={
+    hdrs = {
         'User-Agent': UA,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
-    })
+    }
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
     return raw.decode('utf-8', 'replace')
 
 
 def clean_text(s):
- # ===== جزء 2 من 5 =====
     s = re.sub(r'<script.*?</script>', ' ', s, flags=re.S | re.I)
     s = re.sub(r'<style.*?</style>', ' ', s, flags=re.S | re.I)
     s = re.sub(r'<[^>]+>', ' ', s)
@@ -96,25 +119,39 @@ def clean_text(s):
 # 6) قراءة المصدر
 # =====================================================================
 def parse_feed(xml_text):
-    """بيرجع list من dict فيه: id, title, link, categories, published."""
+    """بيرجع list من dict فيه: id, title, link, categories, published, ts."""
     items = []
     root = ET.fromstring(xml_text)
+
+    def txt(node, tag):
+        el = node.find(tag)
+        return clean_text(el.text or '') if el is not None else ''
+
     for it in root.iter('item'):
-        def txt(tag):
-            el = it.find(tag)
-            return clean_text(el.text or '') if el is not None else ''
         cats = [clean_text(c.text or '') for c in it.findall('category')]
-        guid = txt('guid')
-        link = txt('link')
+        guid = txt(it, 'guid')
+        link = txt(it, 'link')
+        published = txt(it, 'pubDate')
         items.append({
             'id': guid or link,
-            'title': txt('title'),
+            'title': txt(it, 'title'),
             'link': link,
             'categories': [c for c in cats if c],
-            'published': txt('pubDate'),
-            'description': txt('description'),
+            'published': published,
+            'published_ts': _parse_date(published),
+            'description': txt(it, 'description'),
         })
     return items
+
+
+def _parse_date(value):
+    """تاريخ RSS -> timestamp. بيرجع 0 لو مش عارف يقراه."""
+    if not value:
+        return 0
+    try:
+        return parsedate_to_datetime(value).timestamp()
+    except Exception:
+        return 0
 
 
 def fetch_items():
@@ -124,7 +161,7 @@ def fetch_items():
         if items:
             for i in items:
                 i['source_name'] = 'Soompi'
-            return items, 'Soompi RSS'
+            return items, 'Soompi'
         log('Soompi رجع فاضي')
     except Exception as e:
         log('فشل قراءة Soompi: %s: %s' % (type(e).__name__, e))
@@ -133,7 +170,7 @@ def fetch_items():
         if items:
             for i in items:
                 i['source_name'] = 'Google News'
-            return items, 'Google News RSS (احتياطي)'
+            return items, 'Google News'
     except Exception as e:
         log('فشل قراءة Google News كمان: %s: %s' % (type(e).__name__, e))
     return [], None
@@ -151,8 +188,9 @@ NOT_KOREAN = re.compile(
 )
 
 # كلمات بتدل إنه خبر دراما/مسلسلات (مش ألبوم أو حفلة)
-DRAMA_HINT = re.compile(r'\b(drama|dramas|series|episode|episodes|premiere|cast|casting|teaser|'
-                        r'recap|ratings|k-drama|kdrama)\b', re.I)
+DRAMA_HINT = re.compile(
+    r'\b(drama|dramas|series|episode|episodes|premiere|cast|casting|teaser|'
+    r'recap|ratings|k-drama|kdrama)\b', re.I)
 
 
 def is_korean_drama(item):
@@ -161,8 +199,7 @@ def is_korean_drama(item):
     blob = title + ' ' + ' '.join(item['categories'])
 
     # لازم يكون فيه تصنيف دراما
-    has_drama_cat = any(c.startswith('drama') for c in cats)
-    if not has_drama_cat:
+    if not any(c.startswith('drama') for c in cats):
         return False
 
     # وميكونش خبر كيبوب بحت
@@ -180,7 +217,6 @@ def is_korean_drama(item):
 # =====================================================================
 STOP_PARAGRAPH = re.compile(
     r'(read the full statement|read the full article|the post .* appeared first on soompi|'
- # ===== جزء 3 من 5 =====
     r'source\s*\(|sharedaddy|share this|follow us|subscribe)',
     re.I,
 )
@@ -211,12 +247,11 @@ def article_paragraphs(url):
             continue
         out.append(t)
         total += len(t)
-        if total >= 900:
+        if total >= 1100:
             break
     text = ' '.join(out)
-    # نقف عند آخر نقطة كاملة
-    if len(text) > 900:
-        cut = text.rfind('. ', 0, 900)
+    if len(text) > 1100:
+        cut = text.rfind('. ', 0, 1100)
         if cut > 300:
             text = text[:cut + 1]
     return text.strip()
@@ -260,7 +295,8 @@ def chunk(text, size=1800):
     """تقسيم النص عند آخر نقطة قبل الحد الأقصى."""
     parts = []
     while len(text) > size:
-        cut = max(text.rfind('. ', 0, size), text.rfind('! ', 0, size), text.rfind('? ', 0, size))
+        cut = max(text.rfind('. ', 0, size), text.rfind('! ', 0, size),
+                  text.rfind('? ', 0, size))
         if cut < size // 3:
             cut = text.rfind(' ', 0, size)
         if cut <= 0:
@@ -272,16 +308,48 @@ def chunk(text, size=1800):
     return parts
 
 
+ARABIC_RE = re.compile(r'[\u0600-\u06FF]')
+
+# كلمات مترجمة غلط على طول، بنصلحها بعد الترجمة
+GLOSSARY = [
+    (r'\bكي\s*دراما\b', 'دراما كورية'),
+    (r'\bكيدراما\b', 'دراما كورية'),
+    (r'\bسوومبي\b', 'Soompi'),
+    (r'\bسومبي\b', 'Soompi'),
+    (r'\bدراما\s+كيه\b', 'دراما كورية'),
+    # جوجل بيسمي المسلسل «فيلم» أو «برنامج» ساعات، وكل اللي هنا دراما
+    (r'في فيلم «', 'في دراما «'),
+    (r'\bفيلم «', 'دراما «'),
+    (r'\bبرنامج «', 'دراما «'),
+    (r'\bفيلم\s+(?=[A-Z])', 'دراما '),
+    (r'\bبرنامج\s+(?=[A-Z])', 'دراما '),
+]
+
+
+def polish_ar(text):
+    """تنظيف عربي بعد الترجمة: علامات تنصيص، كلمات مترجمة غلط، مسافات وترقيم."""
+    if not text:
+        return ''
+    s = text.replace('\u201c', '"').replace('\u201d', '"').replace('\u2018', "'").replace('\u2019', "'")
+    # عناوين الأعمال بين علامتي تنصيص -> «»
+    s = re.sub(r'"([^"\n]{2,70})"', '«\\1»', s)
+    for pat, rep in GLOSSARY:
+        s = re.sub(pat, rep, s, flags=re.I)
+    s = re.sub(r'(?<=\S)\s+([\u060c\u061b:.!?])', r'\1', s)
+    s = re.sub(r'([\u060c\u061b:])(?=\S)', r'\1 ', s)
+    s = re.sub(r'\.{3,}', '\u2026', s)
+    s = re.sub(r'\s+', ' ', s)
+    s = re.sub(r'^[\s\u060c.:\u061b-]+', '', s)
+    return s.strip()
+
+
 def translate_ar(text, prefer='google'):
     """ترجمة إنجليزي -> عربي.
 
-    prefer='mymemory': للعناوين القصيرة، لأنها بتترجم أسماء الممثلين أحسن من جوجل.
-    prefer='google': للملخصات الطويلة (جوجل مش بيحدد طول الطلب).
-    وفي الحالتين لو الخدمة الأولى فشلت بنجرب التانية.
+    prefer='google' الأول لأنه أدق في العربي، ولو فشل بنجرب MyMemory.
     """
     if not text.strip():
         return ''
-     # ===== جزء 4 من 5 =====
     out = []
     for part in chunk(text):
         pairs = [('google', _tr_google), ('mymemory', _tr_mymemory)]
@@ -290,47 +358,118 @@ def translate_ar(text, prefer='google'):
         translated = None
         for name, fn in pairs:
             try:
-                translated = fn(part)
-                if translated and re.search(r'[\u0600-\u06FF]', translated):
+                candidate = fn(part)
+                if candidate and ARABIC_RE.search(candidate):
+                    translated = candidate
                     break
-                translated = None
             except Exception as e:
                 log('ترجمة %s فشلت: %s: %s' % (name, type(e).__name__, e))
             time.sleep(1)
         out.append(translated if translated else part)
         time.sleep(1)
-    return re.sub(r'\s+', ' ', ' '.join(out)).strip()
+    return polish_ar(' '.join(out))
 
 
 # =====================================================================
-# 10) بناء البوست
+# 10) شكل البوست
 # =====================================================================
+# نوع الخبر من العنوان الإنجليزي، زي سطور «دراما جديدة :» في قناة كيدراما
+LABEL_RULES = [
+    (r'\b(teaser|trailer|first look|video preview)\b', 'إعلان تشويقي'),
+    (r'\b(ratings?|viewership)\b', 'نسب المشاهدة'),
+    (r'\b(premieres?|debuts?|first episode)\b', 'العرض الأول'),
+    (r'\b(awards?|wins?|nomination|nominations?|honou?red)\b', 'جوائز'),
+    (r'\b(next episode|upcoming episode|ahead of (?:its|the) next)\b', 'الحلقة القادمة'),
+    (r'\b(in talks|casts?|casting|confirmed|confirms?|joins?)\b', 'تأكيد البطولة'),
+    (r'\b(interview|talks about|opens up)\b', 'تصريحات'),
+    (r'\b(posters?|stills?|photos?|pictures?)\b', 'صور جديدة'),
+]
+DEFAULT_LABEL = 'خبر جديد'
+
+EMOJIS = ['🔥', '💙', '💕', '✨', '🦋', '🌺',
+          '🥺', '☁️', '❤️‍🔥', '🐰']
+
+LABEL_ICONS = {
+    'إعلان تشويقي': '🎬',
+    'نسب المشاهدة': '📊',
+    'العرض الأول': '📺',
+    'جوائز': '🏆',
+    'الحلقة القادمة': '⏭',
+    'تأكيد البطولة': '✅',
+    'تصريحات': '💬',
+    'صور جديدة': '📸',
+    'خبر جديد': '📰',
+}
+DEFAULT_ICON = '🎬'
+
+
+def post_label(item, extra=''):
+    """نوع الخبر من العنوان ونص الخبر (مش من العنوان بس)."""
+    blob = ' '.join([item['title'], extra,
+                     clean_text(item.get('description') or '')[:400]]).lower()
+    for pattern, label in LABEL_RULES:
+        if re.search(pattern, blob):
+            return label
+    return DEFAULT_LABEL
+
+
+def post_icon(label):
+    return LABEL_ICONS.get(label, DEFAULT_ICON)
+
+
+def post_emoji(item):
+    return EMOJIS[sum(bytearray(item['id'].encode('utf-8'))) % len(EMOJIS)]
+
+
 def esc(s):
     return htmlmod.escape(s, quote=False)
 
 
-def build_post(item, ar_title, ar_summary):
-    link = item['link'].replace('"', '%22')
-    summary = ar_summary.strip()
-    if len(summary) > 780:
-        head = summary[:780]
-        cut = max(head.rfind('.'), head.rfind('!'), head.rfind('?'), head.rfind('،'))
+def _split_paragraphs(text, limit=SUMMARY_LIMIT):
+    """يقصّ الملخص عند حد معقول ويقسمه فقرتين عند آخر جملة كاملة."""
+    text = text.strip()
+    if len(text) > limit:
+        head = text[:limit]
+        cut = max(head.rfind('.'), head.rfind('!'), head.rfind('?'))
         if cut > 300:
-            summary = head[:cut + 1]
+            text = head[:cut + 1]
         else:
-            summary = head.rsplit(' ', 1)[0] + '...'
-    if not ar_title.strip():
-        ar_title = item['title']
-    return (
-        '<b>{title}</b>\n\n'
-        '<blockquote><i>{summary}</i></blockquote>\n\n'
-        '{mention}\n'
-        '<a href="{link}">المصدر: {source}</a>'
-    ).format(title=esc(ar_title), summary=esc(summary), mention=esc(MENTION),
-             link=link, source=esc(item.get('source_name', 'Soompi')))
+            text = head.rsplit(' ', 1)[0] + '…'
+    if len(text) <= 320:
+        return [text]
+    mid = len(text) // 2
+    cut = text.rfind('. ', 0, mid + 120)
+    if cut < 150:
+        return [text]
+    first, second = text[:cut + 1].strip(), text[cut + 1:].strip()
+    if not second or len(second) < 80:
+        return [text]
+    return [first, second]
 
 
-def telegram_send(text):
+def build_post(item, ar_title, ar_summary, label=None):
+    """بوست واحد: سطر نوع الخبر، وبعده اقتباس فيه العنوان والملخص، وبعده المصدر."""
+    link = item['link'].replace('"', '%22')
+    title = (ar_title or '').strip() or item['title']
+    label = label or post_label(item)
+    icon = post_icon(label)
+
+    body = ['<b>%s</b>' % esc(title)]
+    for para in _split_paragraphs(ar_summary or ''):
+        if para:
+            body += ['', esc(para)]
+    body += ['', post_emoji(item)]
+
+    return '\n'.join([
+        '%s| %s :' % (icon, label),
+        '',
+        '<blockquote>%s</blockquote>' % '\n'.join(body),
+        '',
+        '<b>%s</b> | <a href="%s">المصدر</a>' % (esc(MENTION), link),
+    ])
+
+
+def telegram_send(text, _retry=True):
     url = 'https://api.telegram.org/bot%s/sendMessage' % TOKEN
     payload = urllib.parse.urlencode({
         'chat_id': CHANNEL,
@@ -344,6 +483,16 @@ def telegram_send(text):
             body = json.loads(r.read().decode('utf-8', 'replace'))
     except urllib.error.HTTPError as e:
         detail = e.read().decode('utf-8', 'replace')
+        # لو تليجرام قال استنى، بنستنى ونحاول مرة واحدة بس
+        if e.code == 429 and _retry:
+            wait = 30
+            try:
+                wait = int(json.loads(detail)['parameters']['retry_after'])
+            except Exception:
+                pass
+            log('تليجرام طلب استنى %d ثانية' % wait)
+            time.sleep(min(wait, 120) + 2)
+            return telegram_send(text, _retry=False)
         raise RuntimeError('تليجرام رفض (%s): %s' % (e.code, detail[:300]))
     if not body.get('ok'):
         raise RuntimeError('تليجرام رفض: %s' % str(body)[:300])
@@ -367,16 +516,19 @@ def load_state():
 def save_state(seen):
     seen = list(dict.fromkeys(seen))[-800:]
     tmp = STATE_PATH + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump({'seen': seen, 'updated': time.strftime('%Y-%m-%d %H:%M:%S')}, f, ensure_ascii=False)
-    os.replace(tmp, STATE_PATH)
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'seen': seen, 'updated': time.strftime('%Y-%m-%d %H:%M:%S')},
+                      f, ensure_ascii=False)
+        os.replace(tmp, STATE_PATH)
+    except Exception as e:
+        log('مش قادر أحفظ الذاكرة: %s: %s' % (type(e).__name__, e))
 
 
 # =====================================================================
 # 12) دورة واحدة
 # =====================================================================
 def run_once():
- # ===== جزء 5 من 5 =====
     items, source = fetch_items()
     if not items:
         log('مفيش مصدر شغال دلوقتي، هجرب تاني في الدورة الجاية')
@@ -388,18 +540,19 @@ def run_once():
 
     drama = [i for i in items if is_korean_drama(i)]
     new = [i for i in drama if i['id'] not in seen]
-    # الأحدث الأول
-    new.sort(key=lambda i: i['published'], reverse=True)
+    # الأحدث الأول: بالتاريخ الحقيقي، واللي ملوش تاريخ يروح الآخر
+    new.sort(key=lambda i: (i['published_ts'] or 0), reverse=True)
 
     if first_run:
-        # بنحفظ كل القديم كأنه متشال، وبعدين ننشر أحدث خبر بس للتجربة
-        log('أول تشغيل: بحفظ %d خبر قديم عشان منشرهومش مرة واحدة' % len(drama))
+        # أول تشغيل بعد أي ريفرش: بننشر آخر كام خبر بدل ما نرميهم كلهم
+        fresh = [i for i in new if _is_recent(i, COLD_START_MAX_AGE_HOURS)]
+        log('أول تشغيل: %d خبر دراما، منهم %d لسه جديد' % (len(drama), len(fresh)))
+        new = fresh[:MAX_POSTS_PER_RUN]
         seen |= {i['id'] for i in drama}
         save_state(list(seen))
-        if FIRST_RUN_POST_NEWEST and new:
-            new = new[:1]
-        else:
-            new = []
+        if not new:
+            log('مفيش أخبار جديدة النهارده')
+            return
 
     if not new:
         log('مفيش أخبار جديدة (%s، %d خبر دراما في الفيد)' % (source, len(drama)))
@@ -409,9 +562,10 @@ def run_once():
     for item in new[:MAX_POSTS_PER_RUN]:
         log('خبر جديد: %s' % item['title'])
         try:
-            ar_title = translate_ar(item['title'], prefer='mymemory')
-            ar_summary = translate_ar(english_summary(item), prefer='google')
-            post = build_post(item, ar_title, ar_summary)
+            english = english_summary(item)
+            ar_title = translate_ar(item['title'], prefer='google')
+            ar_summary = translate_ar(english, prefer='google')
+            post = build_post(item, ar_title, ar_summary, post_label(item, english[:400]))
         except Exception as e:
             log('فشل تجهيز البوست: %s: %s' % (type(e).__name__, e))
             continue
@@ -420,6 +574,7 @@ def run_once():
             print('---------- DRY RUN ----------')
             print(post)
             print('-----------------------------')
+            posted += 1
         else:
             try:
                 telegram_send(post)
@@ -440,6 +595,13 @@ def run_once():
     log('خلصت الدورة: %d بوست' % posted)
 
 
+def _is_recent(item, hours):
+    ts = item.get('published_ts') or 0
+    if not ts:
+        return True
+    return (time.time() - ts) <= hours * 3600
+
+
 # =====================================================================
 # 13) التشغيل
 # =====================================================================
@@ -447,7 +609,8 @@ def main():
     if not DRY_RUN and not TOKEN.strip():
         print('لازم تحط التوكن بتاع البوت في أول الملف (TOKEN) قبل التشغيل.')
         sys.exit(1)
-    log('البوت بدأ. القناة %s، فحص كل %d دقيقة.' % (CHANNEL, CHECK_MINUTES))
+    log('البوت بدأ. القناة %s، فحص كل %d دقيقة. الذاكرة في %s'
+        % (CHANNEL, CHECK_MINUTES, STATE_PATH))
     if DRY_RUN:
         log('وضع التجربة (DRY_RUN): مش هينشر في القناة، هيطبع البوست بس')
     while True:
