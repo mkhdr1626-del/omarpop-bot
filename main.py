@@ -33,6 +33,7 @@ HARDCODED_TOKEN = '8639905690:AAFYufUwPpLXs2EwK9lsdkuwCXEs-l2DREA'
 # 2) الإعدادات
 # =====================================================================
 CHANNEL = '-1005781198306'      # آي دي القناة اللي البوت ينشر فيها
+CHANNEL_USER = 'gwsggsv'        # يوزر القناة، عشان نقرا صفحتها العامة ونتأكد إن الخبر مش منشور
 MENTION = '@OmarPOPe'           # المنشن اللي بيتحط في آخر كل بوست
 CHECK_MINUTES = 10              # كل قد إيه يفحص المصدر (بالدقايق)
 MAX_POSTS_PER_RUN = 3           # أقصى عدد بوستات في الدورة الواحدة
@@ -513,6 +514,38 @@ def telegram_send(text, _retry=True):
 
 
 # =====================================================================
+# 10.5) اللي اتنشر خلاص في القناة
+# =====================================================================
+def _link_key(url):
+    """شكل موحّد للينك عشان المقارنة تظبط."""
+    u = (url or '').strip().lower()
+    u = u.split('#')[0].split('?')[0]
+    return u.rstrip('/')
+
+
+def posted_urls_from_channel():
+    """لينكات المقالات اللي ظاهرة في صفحة القناة العامة.
+
+    بترجع set، أو None لو مقدرناش نقرا الصفحة (وساعتها بنعتمد على ملف الذاكرة).
+    """
+    url = 'https://t.me/s/%s' % CHANNEL_USER
+    try:
+        page = http_get(url, timeout=25)
+    except urllib.error.HTTPError as e:
+        log('مش قادر أقرا صفحة القناة (HTTP %s)، هعتمد على الذاكرة بس' % e.code)
+        return None
+    except Exception as e:
+        log('مش قادر أقرا صفحة القناة: %s: %s' % (type(e).__name__, e))
+        return None
+    urls = set()
+    for m in re.finditer(r'href="(https?://[^"]+)"', page):
+        key = _link_key(htmlmod.unescape(m.group(1)))
+        if key:
+            urls.add(key)
+    return urls
+
+
+# =====================================================================
 # 11) الذاكرة (عشان ميعيدش نفس الخبر)
 # =====================================================================
 def load_state():
@@ -577,9 +610,25 @@ def run_once():
         log('مفيش أخبار جديدة (%s، %d خبر دراما في الفيد)' % (source, len(drama)))
         return
 
+    # اللي اتنشر خلاص في القناة: ده اللي بيمنع التكرار حتى لو ملف الذاكرة راح
+    posted_before = posted_urls_from_channel()
+    if posted_before is None:
+        log('فحص القناة مش متاح دلوقتي، هعتمد على الذاكرة بس')
+    else:
+        log('لقيت %d لينك في صفحة القناة' % len(posted_before))
+
     posted = 0
     skipped = 0
+    deferred = 0
     for item in new[:MAX_POSTS_PER_RUN]:
+        if posted_before and _link_key(item['link']) in posted_before:
+            # موجود في القناة خلاص، مهما كان ملف الذاكرة بيقول إيه
+            seen.add(item['id'])
+            fails.pop(item['id'], None)
+            save_state(list(seen), fails)
+            log('الخبر ده منشور في القناة خلاص، هتخطاه: %s' % item['title'][:70])
+            skipped += 1
+            continue
         log('خبر جديد: %s' % item['title'])
         try:
             english = english_summary(item)
@@ -602,7 +651,7 @@ def run_once():
                 log('استسلمت من الخبر ده بعد %d محاولات ترجمة ومش هنشره: %s'
                     % (tries, item['title'][:70]))
             save_state(list(seen), fails)
-            skipped += 1
+            deferred += 1
             continue
 
         fails.pop(item['id'], None)
@@ -634,7 +683,8 @@ def run_once():
     for item in new[MAX_POSTS_PER_RUN:]:
         seen.add(item['id'])
     save_state(list(seen), fails)
-    log('خلصت الدورة: %d بوست، %d اتأجل للترجمة' % (posted, skipped))
+    log('خلصت الدورة: %d بوست، %d اتخطى (منشور قبل كده)، %d اتأجل للترجمة'
+        % (posted, skipped, deferred))
 
 
 def _is_recent(item, hours):
