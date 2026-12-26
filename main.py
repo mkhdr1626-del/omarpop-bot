@@ -770,6 +770,13 @@ def _find_existing_schedule(text):
     # من غير الإيموجي: تليجرام بيرسمه صورة في صفحة القناة، والنص بيتقطع
     key = re.sub(r'[^\w\s\u0600-\u06FF]+', ' ', header)
     key = re.sub(r'\s+', ' ', key).strip()[:22]
+    # سطر من وسط البوست: رسالة «تم التثبيت» بتقص النص، فمش هتلاقيه
+    body_key = ''
+    for raw in (text or '').split('\n'):
+        plain_line = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', raw)).strip()
+        if len(plain_line) >= 12 and key not in plain_line:
+            body_key = plain_line[:20]
+            break
     try:
         body = tg_api('getChat', {'chat_id': CHANNEL})
         pm = (body.get('result') or {}).get('pinned_message') or {}
@@ -785,15 +792,18 @@ def _find_existing_schedule(text):
     except Exception as e:
         log('الجدول: مش قادر أقرا صفحة القناة: %s' % e)
         return None
-    parts = re.split(r'data-post="[^"/]+/(\d+)"', page)
+    marks = list(re.finditer(r'<div class="tgme_widget_message([^"]*)"[^>]*data-post="[^"/]+/(\d+)"', page))
     found = None
-    for i in range(1, len(parts) - 1, 2):
-        mid, chunk = parts[i], parts[i + 1]
-        if 'service_message' in chunk[:400]:
-            continue
-        plain = htmlmod.unescape(re.sub(r'<[^>]+>', ' ', chunk))
-        if key in plain:
-            found = int(mid)
+    for idx in range(len(marks) - 1, -1, -1):     # الأحدث الأول
+        m = marks[idx]
+        if 'service_message' in m.group(1):
+            continue                              # «تم تثبيت الرسالة» مش بوست
+        end = marks[idx + 1].start() if idx + 1 < len(marks) else len(page)
+        chunk = page[m.end():end]
+        plain = re.sub(r'\s+', ' ', htmlmod.unescape(re.sub(r'<[^>]+>', ' ', chunk)))
+        if key in plain and (not body_key or body_key in plain):
+            found = int(m.group(2))
+            break
     if found:
         log('الجدول: لقيت البوست في القناة (%s)، هعدله بدل ما أبعت جديد' % found)
     return found
