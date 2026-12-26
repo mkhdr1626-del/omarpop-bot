@@ -751,6 +751,52 @@ def tg_api(method, payload, _retry=True):
     return body
 
 
+
+def _schedule_plain_header(text):
+    first = (text or '').split('\n')[0]
+    return re.sub(r'<[^>]+>', '', first).strip()
+
+
+def _find_existing_schedule(text):
+    """البوست المثبت بتاعنا لو موجود، حتى لو ملف الحالة ضاع بعد ريفرش.
+
+    من غير الحماية دي، كل ريفرش بيبعت نسخة جديدة من الجدول ويثبتها،
+    فالقناة بتتراكم فيها نسخ. بنشوف الأول الرسالة المثبتة، وبعدين آخر
+    بوستات القناة.
+    """
+    header = _schedule_plain_header(text)
+    if not header:
+        return None
+    key = header[:18]
+    try:
+        body = tg_api('getChat', {'chat_id': CHANNEL})
+        pm = (body.get('result') or {}).get('pinned_message') or {}
+        body_text = pm.get('text') or pm.get('caption') or ''
+        if pm.get('message_id') and body_text.startswith(key):
+            log('الجدول: لقيت البوست المثبت القديم (%s)، هعدله بدل ما أبعت جديد'
+                % pm['message_id'])
+            return pm['message_id']
+    except Exception as e:
+        log('الجدول: مش قادر أقرا الرسالة المثبتة: %s' % e)
+    try:
+        page = http_get('https://t.me/s/%s' % CHANNEL_USER, timeout=25)
+    except Exception as e:
+        log('الجدول: مش قادر أقرا صفحة القناة: %s' % e)
+        return None
+    parts = re.split(r'data-post="[^"/]+/(\d+)"', page)
+    found = None
+    for i in range(1, len(parts) - 1, 2):
+        mid, chunk = parts[i], parts[i + 1]
+        if 'service_message' in chunk[:400]:
+            continue
+        plain = htmlmod.unescape(re.sub(r'<[^>]+>', ' ', chunk))
+        if key in plain:
+            found = int(mid)
+    if found:
+        log('الجدول: لقيت البوست في القناة (%s)، هعدله بدل ما أبعت جديد' % found)
+    return found
+
+
 def sync_schedule_post():
     """يبعت بوست الجدول مرة واحدة، يثبته، وبعد كده يعدّله في مكانه كل يوم."""
     if DRY_RUN:
@@ -791,6 +837,18 @@ def sync_schedule_post():
             else:
                 log('الجدول: مش قادر أعدل الرسالة المثبتة: %s' % e)
                 return
+
+    existing = _find_existing_schedule(text)
+    if existing:
+        try:
+            tg_api('editMessageText', {
+                'chat_id': CHANNEL, 'message_id': existing, 'text': text,
+                'parse_mode': 'HTML', 'disable_web_page_preview': 'true'})
+            pin = {'message_id': existing, 'text': text, 'pinned': True}
+            _save_pin(pin)
+            return
+        except Exception as e:
+            log('الجدول: لقيت بوست قديم بس مش قادر أعدله (%s)، هبعت واحد جديد' % e)
 
     body = tg_api('sendMessage', {
         'chat_id': CHANNEL, 'text': text, 'parse_mode': 'HTML',
