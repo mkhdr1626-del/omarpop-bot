@@ -694,6 +694,121 @@ def _is_recent(item, hours):
     return (time.time() - ts) <= hours * 3600
 
 
+
+# =====================================================================
+# 12.5) البوست المثبّت: جدول المسلسلات الكورية
+# =====================================================================
+SCHEDULE_PIN_FILE = 'schedule_pin.json'
+
+
+def _pin_path():
+    return os.path.join(_state_dir(), SCHEDULE_PIN_FILE)
+
+
+def _load_pin():
+    try:
+        with open(_pin_path(), 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_pin(data):
+    try:
+        tmp = _pin_path() + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, _pin_path())
+    except Exception as e:
+        log('مش قادر أحفظ رقم الرسالة المثبتة: %s: %s' % (type(e).__name__, e))
+
+
+def tg_api(method, payload, _retry=True):
+    """أي دالة في تليجرام، بنفس أسلوب telegram_send."""
+    url = 'https://api.telegram.org/bot%s/%s' % (TOKEN, method)
+    data = urllib.parse.urlencode(payload).encode()
+    req = urllib.request.Request(url, data=data, headers={'User-Agent': UA})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = json.loads(r.read().decode('utf-8', 'replace'))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode('utf-8', 'replace')
+        if e.code == 429 and _retry:
+            wait = 30
+            try:
+                wait = int(json.loads(detail)['parameters']['retry_after'])
+            except Exception:
+                pass
+            log('تليجرام طلب استنى %d ثانية (%s)' % (wait, method))
+            time.sleep(min(wait, 120) + 2)
+            return tg_api(method, payload, _retry=False)
+        raise RuntimeError('تليجرام %s رفض (%s): %s' % (method, e.code, detail[:300]))
+    if not body.get('ok'):
+        raise RuntimeError('تليجرام %s رفض: %s' % (method, str(body)[:300]))
+    return body
+
+
+def sync_schedule_post():
+    """يبعت بوست الجدول مرة واحدة، يثبته، وبعد كده يعدّله في مكانه كل يوم."""
+    if DRY_RUN:
+        return
+    try:
+        import schedule as sched
+    except Exception as e:
+        log('موديول الجدول مش موجود: %s' % e)
+        return
+    try:
+        text = sched.get_schedule_text(_state_dir(), log=log, style='b')
+    except Exception as e:
+        log('الجدول: خطأ في التجهيز (%s: %s)، مش هلمس الرسالة المثبتة'
+            % (type(e).__name__, e))
+        return
+    if not text:
+        # مفيش بيانات خالص: منلمسش الرسالة، عشان مايفضلش البوست فاضي
+        return
+
+    pin = _load_pin()
+    mid = pin.get('message_id')
+    if mid and pin.get('text') == text:
+        return
+    if mid:
+        try:
+            tg_api('editMessageText', {
+                'chat_id': CHANNEL, 'message_id': mid, 'text': text,
+                'parse_mode': 'HTML', 'disable_web_page_preview': 'true'})
+            pin['text'] = text
+            _save_pin(pin)
+            log('الجدول: اتعدل في مكانه (رسالة %s)' % mid)
+            return
+        except Exception as e:
+            msg = str(e).lower()
+            if 'not found' in msg or 'message_id_invalid' in msg:
+                log('الجدول: الرسالة القديمة مش موجودة، هبعت واحدة جديدة')
+                pin = {}
+            else:
+                log('الجدول: مش قادر أعدل الرسالة المثبتة: %s' % e)
+                return
+
+    body = tg_api('sendMessage', {
+        'chat_id': CHANNEL, 'text': text, 'parse_mode': 'HTML',
+        'disable_notification': 'true', 'disable_web_page_preview': 'true'})
+    mid = body['result']['message_id']
+    pin = {'message_id': mid, 'text': text}
+    log('الجدول: اتبعت (رسالة %s)' % mid)
+    try:
+        tg_api('pinChatMessage', {'chat_id': CHANNEL, 'message_id': mid,
+                                  'disable_notification': 'true'})
+        pin['pinned'] = True
+        log('الجدول: اتثبت في القناة')
+    except Exception as e:
+        pin['pinned'] = False
+        log('الجدول: اتبعت بس التثبيت فشل (البوت لازم يكون أدمن بصلاحية تعديل الرسائل): %s' % e)
+    _save_pin(pin)
+
+
 # =====================================================================
 # 13) التشغيل
 # =====================================================================
@@ -710,11 +825,19 @@ def main():
         % (CHANNEL, CHECK_MINUTES, STATE_PATH))
     if DRY_RUN:
         log('وضع التجربة (DRY_RUN): مش هينشر في القناة، هيطبع البوست بس')
+    try:
+        sync_schedule_post()
+    except Exception as e:
+        log('الجدول: خطأ في أول تشغيل: %s: %s' % (type(e).__name__, e))
     while True:
         try:
             run_once()
         except Exception as e:
             log('خطأ غير متوقع: %s: %s' % (type(e).__name__, e))
+        try:
+            sync_schedule_post()
+        except Exception as e:
+            log('الجدول: خطأ غير متوقع: %s: %s' % (type(e).__name__, e))
         time.sleep(CHECK_MINUTES * 60)
 
 
